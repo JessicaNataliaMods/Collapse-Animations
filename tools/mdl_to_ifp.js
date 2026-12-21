@@ -2,7 +2,7 @@
 /**
  * mdl_to_ifp.js
  * Converts StudioMDL v48 biped animations to a native GTA San Andreas ANP3 .ifp
- * file (bin/complex_deaths.ifp) and category manifest (bin/complex_deaths.txt).
+ * file (bin/Collapse_Animations.ifp) and category manifest (bin/Collapse_Animations.txt).
  *
  * Usage: node tools/mdl_to_ifp.js <input.mdl>
  */
@@ -13,8 +13,8 @@ const path = require('path');
 
 const WORKSPACE = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(WORKSPACE, 'bin');
-const OUT_IFP = path.join(OUT_DIR, 'complex_deaths.ifp');
-const OUT_MANIFEST = path.join(OUT_DIR, 'complex_deaths.txt');
+const OUT_IFP = path.join(OUT_DIR, 'Collapse_Animations.ifp');
+const OUT_MANIFEST = path.join(OUT_DIR, 'Collapse_Animations.txt');
 
 // ---------------------------------------------------------------------------
 // Quaternion / Vector math

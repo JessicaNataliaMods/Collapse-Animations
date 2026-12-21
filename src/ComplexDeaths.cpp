@@ -84,17 +84,17 @@ void ComplexDeaths::Log(const char* fmt, ...) const {
 }
 
 bool ComplexDeaths::LoadIfpAndManifest(const std::string& moduleDir) {
-    std::string ifpPath = moduleDir + "complex_deaths.ifp";
-    std::string txtPath = moduleDir + "complex_deaths.txt";
+    std::string ifpPath = moduleDir + "Collapse_Animations.ifp";
+    std::string txtPath = moduleDir + "Collapse_Animations.txt";
 
     RwStream* stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, ifpPath.c_str());
     if (!stream) {
-        ifpPath = "complex_deaths.ifp";
-        txtPath = "complex_deaths.txt";
+        ifpPath = "Collapse_Animations.ifp";
+        txtPath = "Collapse_Animations.txt";
         stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, ifpPath.c_str());
     }
     if (!stream) {
-        Log("[Error] Failed to open complex_deaths.ifp");
+        Log("[Error] Failed to open Collapse_Animations.ifp");
         return false;
     }
 

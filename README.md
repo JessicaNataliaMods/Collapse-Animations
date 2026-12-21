@@ -1,6 +1,6 @@
 # Collapse Animations (GTA San Andreas)
 
-ASI plugin for GTA San Andreas (1.0 US) that plays directional gunshot collapse animations from a native `ANP3` IFP (`complex_deaths.ifp`).
+ASI plugin for GTA San Andreas (1.0 US) that plays directional gunshot collapse animations from a native `ANP3` IFP (`Collapse_Animations.ifp`).
 
 ## Features
 - Native `CAnimManager::BlendAnimation` playback (preserves game blending, facial/toe bones, and ground/world collision).
@@ -14,4 +14,4 @@ ASI plugin for GTA San Andreas (1.0 US) that plays directional gunshot collapse 
 
 ## Building
 1. Run `build.bat` to compile `bin/CollapseAnimations.asi`.
-2. Copy `bin/CollapseAnimations.asi`, `complex_deaths.ifp`, `complex_deaths.txt`, and `CollapseAnimations.ini` into your GTA San Andreas directory or ModLoader folder.
+2. Copy `bin/CollapseAnimations.asi`, `Collapse_Animations.ifp`, `Collapse_Animations.txt`, and `CollapseAnimations.ini` into your GTA San Andreas directory or ModLoader folder.
