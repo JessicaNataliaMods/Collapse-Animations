@@ -10,10 +10,10 @@ struct ModConfig {
     float playbackSpeedMin  = 0.85f;
     float playbackSpeedMax  = 1.10f;
 
-    // [Events]
+    // [Events] (padrao: somente tiros)
     bool  enableBullet      = true;
     bool  enableHeadshot    = true;
-    bool  enableMoving      = true;
+    bool  enableMoving      = true;   // Somente tiros enquanto corre
     bool  enableClub        = false;
     bool  enableFire        = false;
     bool  enableExplosion   = false;

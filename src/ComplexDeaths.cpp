@@ -4,6 +4,7 @@
 #include "CPed.h"
 #include "CPools.h"
 #include "CTimer.h"
+#include "CWorld.h"
 #include "CShadows.h"
 #include "Fx_c.h"
 #include "CAnimManager.h"
@@ -202,6 +203,44 @@ static bool IsPedInAnyVehicle(CPed* ped) {
     }
 }
 
+static bool IsPedDownedOnGround(CPed* ped) {
+    if (!ped) return false;
+    if (ped->bFallenDown || ped->bKnockedUpIntoAir || ped->bKnockedOffBike || ped->UseGroundColModel()) {
+        return true;
+    }
+    if (ped->m_ePedState == PEDSTATE_FALL || ped->m_ePedState == PEDSTATE_GETUP) {
+        return true;
+    }
+    // Check live head bone height above ground to catch any knocked-down/lying ped
+    if (ped->m_pRwClump) {
+        RpHAnimHierarchy* hier = GetAnimHierarchyFromSkinClump(ped->m_pRwClump);
+        if (hier && hier->pMatrixArray && hier->pNodeInfo && hier->numNodes > 0) {
+            for (int i = 0; i < hier->numNodes; ++i) {
+                if (hier->pNodeInfo[i].nodeID == 5) { // Head
+                    CVector pedPos = ped->GetPosition();
+                    float headZ = hier->pMatrixArray[i].pos.z;
+                    if (hier->flags & rpHANIMHIERARCHYLOCALSPACEMATRICES) {
+                        headZ += pedPos.z;
+                    }
+                    bool foundG = false;
+                    float gz = CWorld::FindGroundZFor3DCoord(pedPos.x, pedPos.y, pedPos.z + 0.5f, &foundG, nullptr);
+                    if (foundG && (headZ - gz) < 0.95f) {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static bool IsExplosionWeapon(uint32_t weapon) {
+    return (weapon == WEAPONTYPE_GRENADE || weapon == WEAPONTYPE_RLAUNCHER || weapon == WEAPONTYPE_RLAUNCHER_HS ||
+            weapon == WEAPONTYPE_ROCKET || weapon == WEAPONTYPE_ROCKET_HS ||
+            weapon == WEAPONTYPE_SATCHEL_CHARGE || weapon == 0x33u);
+}
+
 static bool IsBulletWeapon(uint32_t weapon) {
     return (weapon >= WEAPONTYPE_PISTOL && weapon <= WEAPONTYPE_SNIPERRIFLE) ||
            (weapon == WEAPONTYPE_MINIGUN);
@@ -218,22 +257,15 @@ static bool IsMeleeWeapon(uint32_t weapon) {
 void ComplexDeaths::OnDamageResponse(CPedDamageResponseCalculator* calc, CPed* ped, CPedDamageResponse& response) {
     if (!m_ifpLoaded) return;
 
-    // Overkill: shooting a crawling ped stops them immediately
+    // Overkill: shooting a crawling ped smoothly relaxes them onto the ground
     auto activeIt = m_activePeds.find(ped);
     if (activeIt != m_activePeds.end()) {
         auto& d = activeIt->second;
-        if (d.phase == PHASE_WAIT_CRAWL || d.phase == PHASE_CRAWLING) {
-            if (d.phase == PHASE_CRAWLING && ped->m_pRwClump) {
-                for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
-                    if (a->m_pHierarchy == d.activeHier) {
-                        a->m_nFlags &= ~ANIMATION_LOOPED;
-                        a->m_nFlags |= ANIMATION_FREEZE_LAST_FRAME;
-                        a->m_fSpeed = 0.0f;
-                    }
-                }
-            }
+        if (d.phase == PHASE_WAIT_CRAWL) {
             d.phase = PHASE_DONE;
-            Log("[Overkill] Ped %p finished off", ped);
+        } else if (d.phase == PHASE_CRAWLING) {
+            BeginCrawlStop(ped, d);
+            Log("[Overkill] Ped %p smoothly relaxing from crawl", ped);
         }
         return;
     }
@@ -245,6 +277,7 @@ void ComplexDeaths::OnDamageResponse(CPedDamageResponseCalculator* calc, CPed* p
     hit.wasMoving    = (ped->m_vecMoveSpeed.Magnitude2D() > 0.16f);
     hit.wasInVehicle = IsPedInAnyVehicle(ped);
     hit.wasInAir     = ped->bIsInTheAir || !ped->bIsStanding || (ped->m_ePedState == PEDSTATE_FALL) || (ped->m_vecMoveSpeed.z < -0.15f);
+    hit.wasDowned    = IsPedDownedOnGround(ped);
     hit.timeMs       = CTimer::m_snTimeInMilliseconds;
 
     if (calc->m_pDamager) {
@@ -269,12 +302,13 @@ bool ComplexDeaths::IsPedEligible(CPed* ped) const {
     if (!ped || !ped->m_pRwClump) return false;
     if (ped->IsPlayer() && !m_cfg.enableCJ) return false;
     if (!ped->IsPlayer() && !m_cfg.enableNPCs) return false;
-    // Never run for peds inside/entering/exiting any vehicle (driver or passenger)
     if (IsPedInAnyVehicle(ped)) return false;
-    // Never run in water, attached, or mid-air/falling
     if (ped->bSubmergedInWater) return false;
     if (ped->m_pAttachedTo != nullptr) return false;
-    if (ped->bIsInTheAir || ped->m_ePedState == PEDSTATE_FALL || ped->m_vecMoveSpeed.z < -0.15f) return false;
+    if (IsPedDownedOnGround(ped)) return false;
+    // Allow explosion blasts that just lifted the ped slightly off the ground
+    bool isExpDeath = m_cfg.enableExplosion && IsExplosionWeapon(static_cast<uint32_t>(ped->m_nLastWeaponDamage));
+    if (!isExpDeath && (ped->bIsInTheAir || ped->m_vecMoveSpeed.z < -0.15f)) return false;
     return true;
 }
 
@@ -282,44 +316,42 @@ std::string ComplexDeaths::ChooseCategory(CPed* ped, const LastHitInfo* hit, boo
     outIsHead = false;
     outCanCrawl = false;
 
-    // Require an actual recent damage hit (blocks fall deaths, script kills, drowning, etc.)
+    uint32_t weapon = hit ? hit->weaponType : static_cast<uint32_t>(ped->m_nLastWeaponDamage);
+    uint8_t bodyPart = hit ? hit->bodyPart : 3;
+
+    // Explosions can bypass 0x4B5B27 or lift the ped off the ground on the blast frame
+    if (IsExplosionWeapon(weapon)) {
+        if (!m_cfg.enableExplosion) return "";
+        if (hit && (hit->wasInVehicle || hit->wasDowned)) return "";
+        return "exp";
+    }
+
+    // All other deaths require a recent hit while standing on foot
     if (!hit) return "";
-    // Also reject if the ped was in a vehicle or falling/airborne when hit
-    if (hit->wasInVehicle || hit->wasInAir) return "";
+    if (hit->wasInVehicle || hit->wasInAir || hit->wasDowned) return "";
 
-    uint32_t weapon = hit->weaponType;
-    uint8_t bodyPart = hit->bodyPart;
-
-    // Strictly reject falls (54), car ram/runover (49, 50), heli blades (50), drowning (53), explosions (51)
+    // Reject falls (54), car ram/runover (49, 50), drowning (53)
     if (weapon == 49u || weapon == 50u || weapon == 53u || weapon == 54u) {
         return "";
     }
 
-    // Fire (disabled by default)
+    // Fire
     if (ped->m_pFire != nullptr || weapon == WEAPONTYPE_FTHROWER || weapon == WEAPONTYPE_MOLOTOV || weapon == WEAPONTYPE_FLARE) {
         return m_cfg.enableFire ? "fire" : "";
     }
 
-    // Explosion (disabled by default)
-    if (weapon == WEAPONTYPE_GRENADE || weapon == WEAPONTYPE_RLAUNCHER || weapon == WEAPONTYPE_RLAUNCHER_HS ||
-        weapon == WEAPONTYPE_ROCKET || weapon == WEAPONTYPE_ROCKET_HS ||
-        weapon == WEAPONTYPE_SATCHEL_CHARGE || weapon == 0x33u) {
-        return m_cfg.enableExplosion ? "exp" : "";
-    }
-
-    // Melee / Club (disabled by default)
+    // Melee / Club
     if (IsMeleeWeapon(weapon)) {
         if (!m_cfg.enableClub) return "";
         outCanCrawl = true;
         return "club";
     }
 
-    // Gunshots / Bullets ONLY
+    // Gunshots / Bullets
     if (!IsBulletWeapon(weapon) || !m_cfg.enableBullet) {
         return "";
     }
 
-    // Bullet hit while sprinting/running
     if ((hit->wasMoving || ped->m_vecMoveSpeed.Magnitude2D() > 0.16f) && m_cfg.enableMoving) {
         return "moving";
     }
@@ -384,13 +416,12 @@ CAnimBlendHierarchy* ComplexDeaths::PickRandomHier(const std::string& cat, const
     return pick.hier;
 }
 
-void ComplexDeaths::SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* keepHier) {
+void ComplexDeaths::SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* keepHier, CAnimBlendHierarchy* blendFromHier) {
     if (!ped || !ped->m_pRwClump) return;
-    // Mute competing vanilla associations WITHOUT deleting them (deleting CTaskSimpleDie's assoc
-    // triggers FinishDieAnimCB prematurely). Strip TRANSLATE_X/Y and zero speed so vanilla
-    // KO_shot_front NEVER causes the ped to hop/lunge forward!
+    // Mute competing vanilla associations without deleting them, while keeping blendFromHier
+    // untouched so CAnimManager::BlendAnimation can smoothly crossfade between our animations!
     for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
-        if (a->m_pHierarchy != keepHier) {
+        if (a->m_pHierarchy != keepHier && a->m_pHierarchy != blendFromHier) {
             a->m_nFlags &= ~(ANIMATION_TRANLSATE_X | ANIMATION_TRANLSATE_Y);
             a->m_fSpeed = 0.0f;
             a->m_fBlendAmount = 0.0f;
@@ -399,9 +430,12 @@ void ComplexDeaths::SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* ke
     }
 }
 
-CAnimBlendAssociation* ComplexDeaths::PlayNativeAnim(CPed* ped, CAnimBlendHierarchy* hier, bool looped, float speed) {
+CAnimBlendAssociation* ComplexDeaths::PlayNativeAnim(CPed* ped, CAnimBlendHierarchy* hier, bool looped, float speed, float blendDeltaOverride, CAnimBlendHierarchy* blendFromHier) {
     if (!ped || !ped->m_pRwClump || !hier) return nullptr;
     int flags = ANIMATION_STARTED | ANIMATION_TRANLSATE_X | ANIMATION_TRANLSATE_Y;
+    if (ped->IsPlayer()) {
+        flags |= ANIMATION_INDESTRUCTIBLE;
+    }
     if (looped) {
         flags |= ANIMATION_LOOPED;
     }
@@ -409,14 +443,47 @@ CAnimBlendAssociation* ComplexDeaths::PlayNativeAnim(CPed* ped, CAnimBlendHierar
     if (hier->m_bRunningCompressed) {
         CAnimManager::UncompressAnimation(hier);
     }
-    SuppressVanillaDeathAnims(ped, hier);
-    CAnimBlendAssociation* assoc = CAnimManager::BlendAnimation(ped->m_pRwClump, hier, flags, m_cfg.blendDelta);
+    SuppressVanillaDeathAnims(ped, hier, blendFromHier);
+    float bDelta = (blendDeltaOverride > 0.0f) ? blendDeltaOverride : m_cfg.blendDelta;
+    CAnimBlendAssociation* assoc = CAnimManager::BlendAnimation(ped->m_pRwClump, hier, flags, bDelta);
     if (assoc) {
         assoc->m_fSpeed = speed;
         assoc->m_nFlags |= ANIMATION_STARTED;
         assoc->m_nFlags &= ~ANIMATION_FREEZE_LAST_FRAME;
     }
     return assoc;
+}
+
+void ComplexDeaths::BeginCrawlStop(CPed* ped, ActivePedDeath& d) {
+    if (!ped || !ped->m_pRwClump) {
+        d.phase = PHASE_DONE;
+        return;
+    }
+    CAnimBlendHierarchy* crawlHier = d.activeHier;
+    // Stop crawl loop & translation immediately, keeping its current pose as the crossfade source
+    for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
+        if (a->m_pHierarchy == crawlHier) {
+            a->m_nFlags &= ~(ANIMATION_LOOPED | ANIMATION_TRANLSATE_X | ANIMATION_TRANLSATE_Y);
+            a->m_fSpeed = 0.25f;
+            a->m_fBlendDelta = -1.4f;
+        }
+    }
+    // Smoothly blend (~0.7s) into the relaxed final lying frame of the ped's death animation
+    if (d.deathHier) {
+        CAnimBlendAssociation* restAssoc = PlayNativeAnim(ped, d.deathHier, false, 0.0f, 1.4f, crawlHier);
+        if (restAssoc) {
+            restAssoc->m_nFlags &= ~(ANIMATION_TRANLSATE_X | ANIMATION_TRANLSATE_Y);
+            restAssoc->m_fCurrentTime = d.deathHier->m_fTotalTime;
+            restAssoc->m_fSpeed = 0.0f;
+        }
+        d.prevHier = crawlHier;
+        d.activeHier = d.deathHier;
+        d.phase = PHASE_CRAWL_STOP;
+        d.timer = 0.0f;
+        d.limit = 0.85f;
+    } else {
+        d.phase = PHASE_DONE;
+    }
 }
 
 void ComplexDeaths::StartDeathAnim(CPed* ped) {
@@ -479,6 +546,8 @@ void ComplexDeaths::StartDeathAnim(CPed* ped) {
 
     d.phase = PHASE_DYING;
     d.activeHier = hier;
+    d.deathHier = hier;
+    d.prevHier = nullptr;
     d.animName = animName;
     d.speed = speed;
     d.isHeadshot = isHead;
@@ -533,6 +602,14 @@ void ComplexDeaths::OnProcessScripts() {
             if (isDead && it == m_activePeds.end()) {
                 StartDeathAnim(ped);
             } else if (!isDead && it != m_activePeds.end()) {
+                if (ped->m_pRwClump && it->second.activeHier) {
+                    for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
+                        if (a->m_pHierarchy == it->second.activeHier || a->m_pHierarchy == it->second.deathHier) {
+                            a->m_nFlags &= ~ANIMATION_INDESTRUCTIBLE;
+                            a->m_fBlendDelta = -8.0f;
+                        }
+                    }
+                }
                 m_activePeds.erase(it);
             }
         }
@@ -545,9 +622,11 @@ void ComplexDeaths::OnProcessScripts() {
         if (!ped || !ped->m_pRwClump || d.phase == PHASE_SKIPPED) continue;
 
         if (d.activeHier) {
-            SuppressVanillaDeathAnims(ped, d.activeHier);
+            // Keep prevHier alive while crossfading into crawl or crawl-stop
+            CAnimBlendHierarchy* blendSrc = (d.timer < 0.9f) ? d.prevHier : nullptr;
+            SuppressVanillaDeathAnims(ped, d.activeHier, blendSrc);
 
-            // Ensure our association is still alive & advancing (re-attach if GTA SA cleared it)
+            // Ensure our association is still alive & advancing
             CAnimBlendAssociation* curAssoc = nullptr;
             for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
                 if (a->m_pHierarchy == d.activeHier) {
@@ -566,12 +645,11 @@ void ComplexDeaths::OnProcessScripts() {
                 if (d.activeHier->m_bRunningCompressed) {
                     CAnimManager::UncompressAnimation(d.activeHier);
                 }
-                // Keep ANIMATION_STARTED (0x01) active and ensure blend reaches 1.0 (fixes blend=0.00 on headshots!)
                 curAssoc->m_nFlags |= ANIMATION_STARTED;
                 curAssoc->m_nFlags &= ~ANIMATION_FREEZE_LAST_FRAME;
                 curAssoc->m_fSpeed = d.speed;
                 if (curAssoc->m_fBlendAmount < 1.0f && curAssoc->m_fBlendDelta <= 0.0f) {
-                    curAssoc->m_fBlendDelta = m_cfg.blendDelta;
+                    curAssoc->m_fBlendDelta = (d.phase == PHASE_CRAWLING) ? 1.5f : m_cfg.blendDelta;
                 }
                 if (ped->m_ePedState == PEDSTATE_DEAD) {
                     curAssoc->m_fCurrentTime += dt * d.speed;
@@ -581,17 +659,6 @@ void ComplexDeaths::OnProcessScripts() {
                     } else if (curAssoc->m_fCurrentTime > d.activeHier->m_fTotalTime) {
                         curAssoc->m_fCurrentTime = d.activeHier->m_fTotalTime;
                     }
-                }
-            }
-            if (!d.loggedDiag && d.timer >= 0.4f) {
-                d.loggedDiag = true;
-                if (curAssoc) {
-                    Log("[Diag] ped=%p anim=%s blend=%.2f delta=%.2f curT=%.2f/%.2f flags=0x%X spd=%.2f st=%d",
-                        ped, d.animName.c_str(), curAssoc->m_fBlendAmount, curAssoc->m_fBlendDelta,
-                        curAssoc->m_fCurrentTime, d.activeHier->m_fTotalTime,
-                        (unsigned)curAssoc->m_nFlags, curAssoc->m_fSpeed, (int)ped->m_ePedState);
-                } else {
-                    Log("[Diag] ped=%p anim=%s NO_ASSOC st=%d", ped, d.animName.c_str(), (int)ped->m_ePedState);
                 }
             }
         }
@@ -615,10 +682,19 @@ void ComplexDeaths::OnProcessScripts() {
             if (d.timer >= d.limit) {
                 std::string crawlName;
                 CAnimBlendHierarchy* cHier = PickRandomHier("crawl", "", crawlName);
-                if (cHier && PlayNativeAnim(ped, cHier, true, 0.9f)) {
+                CAnimBlendHierarchy* fromHier = d.deathHier;
+                if (cHier && PlayNativeAnim(ped, cHier, true, 0.9f, 1.5f, fromHier)) {
+                    // Gently fade out the lying death pose over ~0.65s as crawl blends in
+                    for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
+                        if (a->m_pHierarchy == fromHier) {
+                            a->m_fBlendDelta = -1.5f;
+                        }
+                    }
                     d.phase = PHASE_CRAWLING;
+                    d.prevHier = fromHier;
                     d.activeHier = cHier;
                     d.animName = crawlName;
+                    d.speed = 0.9f;
                     d.timer = 0.0f;
                     d.limit = RandRange(m_cfg.crawlDurationMin, m_cfg.crawlDurationMax);
                     d.bloodTimer = 0.0f;
@@ -635,13 +711,12 @@ void ComplexDeaths::OnProcessScripts() {
                 SpawnBloodDecal(ped);
             }
             if (d.timer >= d.limit) {
-                for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
-                    if (a->m_pHierarchy == d.activeHier) {
-                        a->m_nFlags &= ~ANIMATION_LOOPED;
-                        a->m_nFlags |= ANIMATION_FREEZE_LAST_FRAME;
-                        a->m_fSpeed = 0.0f;
-                    }
-                }
+                BeginCrawlStop(ped, d);
+            }
+        } else if (d.phase == PHASE_CRAWL_STOP) {
+            d.timer += dt;
+            if (d.timer >= d.limit) {
+                d.prevHier = nullptr;
                 d.phase = PHASE_DONE;
             }
         }

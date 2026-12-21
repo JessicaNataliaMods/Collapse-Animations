@@ -52,7 +52,7 @@ void ModConfig::Load(const std::string& iniPath) {
     const char* p = iniPath.c_str();
 
     enableNPCs       = ReadBool ("General", "EnableNPCs",       enableNPCs, p);
-    enableCJ         = ReadBool ("General", "EnableCJ",         ReadBool("General", "EnablePlayers", enableCJ, p), p);
+    enableCJ         = ReadBool ("General", "EnableCJ",         enableCJ, p);
     animChance       = ReadFloat("General", "AnimChance",       animChance, p);
     blendDelta       = ReadFloat("General", "BlendDelta",       blendDelta, p);
     playbackSpeedMin = ReadFloat("General", "PlaybackSpeedMin", playbackSpeedMin, p);

@@ -17,6 +17,7 @@ enum PedDeathPhase : uint8_t {
     PHASE_DYING,
     PHASE_WAIT_CRAWL,
     PHASE_CRAWLING,
+    PHASE_CRAWL_STOP,
     PHASE_DONE
 };
 
@@ -30,12 +31,15 @@ struct LastHitInfo {
     bool     wasMoving    = false;
     bool     wasInVehicle = false;
     bool     wasInAir     = false;
+    bool     wasDowned    = false;
     uint32_t timeMs       = 0;
 };
 
 struct ActivePedDeath {
     PedDeathPhase        phase = PHASE_SKIPPED;
     CAnimBlendHierarchy* activeHier = nullptr;
+    CAnimBlendHierarchy* deathHier = nullptr;
+    CAnimBlendHierarchy* prevHier = nullptr;
     std::string          animName;
     float                speed = 1.0f;
     float                timer = 0.0f;
@@ -74,8 +78,9 @@ private:
     std::string ChooseCategory(CPed* ped, const LastHitInfo* hit, bool& outIsHead, bool& outCanCrawl) const;
     CAnimBlendHierarchy* PickRandomHier(const std::string& cat, const std::string& desiredDir, std::string& outName) const;
     void StartDeathAnim(CPed* ped);
-    void SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* keepHier);
-    CAnimBlendAssociation* PlayNativeAnim(CPed* ped, CAnimBlendHierarchy* hier, bool looped, float speed);
+    void SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* keepHier, CAnimBlendHierarchy* blendFromHier = nullptr);
+    CAnimBlendAssociation* PlayNativeAnim(CPed* ped, CAnimBlendHierarchy* hier, bool looped, float speed, float blendDeltaOverride = -1.0f, CAnimBlendHierarchy* blendFromHier = nullptr);
+    void BeginCrawlStop(CPed* ped, ActivePedDeath& d);
     void SpawnBloodDecal(CPed* ped);
 
     static float NormalizeAngle(float a);
