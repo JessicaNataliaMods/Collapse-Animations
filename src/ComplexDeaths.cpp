@@ -418,12 +418,11 @@ CAnimBlendHierarchy* ComplexDeaths::PickRandomHier(const std::string& cat, const
 
 void ComplexDeaths::SuppressVanillaDeathAnims(CPed* ped, CAnimBlendHierarchy* keepHier, CAnimBlendHierarchy* blendFromHier) {
     if (!ped || !ped->m_pRwClump) return;
-    // Mute competing vanilla associations without deleting them, while keeping blendFromHier
-    // untouched so CAnimManager::BlendAnimation can smoothly crossfade between our animations!
+    // Mute competing vanilla associations without stopping their playback timer,
+    // so CTaskSimpleDie still finishes normally and triggers the Wasted screen for CJ.
     for (auto* a = RpAnimBlendClumpGetFirstAssociation(ped->m_pRwClump); a; a = RpAnimBlendGetNextAssociation(a)) {
         if (a->m_pHierarchy != keepHier && a->m_pHierarchy != blendFromHier) {
             a->m_nFlags &= ~(ANIMATION_TRANLSATE_X | ANIMATION_TRANLSATE_Y);
-            a->m_fSpeed = 0.0f;
             a->m_fBlendAmount = 0.0f;
             a->m_fBlendDelta = 0.0f;
         }
