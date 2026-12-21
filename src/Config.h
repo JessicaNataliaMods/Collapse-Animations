@@ -20,12 +20,12 @@ struct ModConfig {
 
     // [Crawl]
     bool  enableCrawl       = false;
-    float crawlChance       = 0.25f;  // 0.0 - 1.0
+    float crawlChance       = 0.08f;  // 0.0 - 1.0
     float crawlDelayMin     = 2.0f;
     float crawlDelayMax     = 6.0f;
     float crawlDurationMin  = 5.0f;
     float crawlDurationMax  = 12.0f;
-    bool  enableBloodTrail  = true;
+    bool  enableBloodTrail  = false;
     float bloodInterval     = 0.5f;
 
     // [Debug]
